@@ -53,10 +53,10 @@ ctest --test-dir build --output-on-failure
 
 ```sh
 ./build/geometry_on_gpu                 # lists the CUDA devices
-./build/geometry_on_gpu --svg [dir]     # writes demo curve and Newton-Raphson images (default: build/svg/)
+./build/geometry_on_gpu --svg           # writes demo curve and Newton-Raphson images to build/svg/ (--svg-dir DIR: to DIR)
 
-./build/bench_curve_point [N] [degree] [--knots K] [--svg]   # point queries: direct vs tables
-./build/bench_precompute [degree] [--knots K]                # table builds: CPU threads vs GPU
+./build/bench_curve_point [--points N] [--degree P] [--knots K] [--svg]   # point queries: direct vs tables
+./build/bench_precompute [--degree P] [--knots K]                         # table builds: CPU threads vs GPU
 ```
 
 `bench_curve_point` also builds the tables with threads when OpenMP is available, and runs queries on the GPU when

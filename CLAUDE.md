@@ -22,12 +22,12 @@ The dev Mac (Apple Silicon) has no `nvcc`, so CUDA code can only be built and ru
 cmake -S . -B build                  # configure (-DGEOM_ENABLE_CUDA=OFF to force CPU-only)
 cmake --build build                  # build
 ./build/geometry_on_gpu              # run
-./build/geometry_on_gpu --svg [dir]  # write demo curve images (default: build/svg/)
+./build/geometry_on_gpu --svg        # write demo curve images to build/svg/ (--svg-dir DIR: to DIR)
 ctest --test-dir build --output-on-failure   # test: one executable per tests/test_<name>.cpp,
                                              # registered with geom_add_test(<name>), CHECK from tests/check.hpp
-./build/bench_curve_point [N] [degree] [--knots K] [--svg]   # queries one at a time (Release build; with OpenMP also threaded
-                                                             # table builds, with CUDA also queries on the GPU); results in docs/benchmarks.md
-./build/bench_precompute [degree] [--knots K]                 # CUDA + OpenMP: each table's build and the whole
+./build/bench_curve_point [--points N] [--degree P] [--knots K] [--svg]   # queries one at a time (Release build; with OpenMP
+                                                             # also threaded table builds, with CUDA also queries on the GPU); results in docs/benchmarks.md
+./build/bench_precompute [--degree P] [--knots K]             # CUDA + OpenMP: each table's build and the whole
                                                              # precomputation, CPU vs GPU; results in docs/benchmarks.md
 ```
 
@@ -87,6 +87,8 @@ and results stay on the device until a test or user downloads them. Longer notes
   code goes in a `.cpp` file compiled into a static library (e.g. `viz`), so headers have
   declarations only and no `inline` is needed.
 - Code guarded by `GEOM_HAS_CUDA` is only compiled when CUDA is available; keep a CPU path.
+- Command-line arguments are named flags only, never positional: `--name V` or `--name=V` (benchmarks:
+  `bench::parseNumberFlag`), the same name for the same setting in every program; an unknown argument prints the usage.
 - Precision: TODO (`float` vs `double` in kernels).
 - Data layout: TODO (AoS vs SoA, row-major vs column-major, coordinate conventions).
 - Every CUDA API call and kernel launch is error-checked (use one shared macro or helper).

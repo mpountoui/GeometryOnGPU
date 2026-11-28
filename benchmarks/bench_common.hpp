@@ -197,19 +197,19 @@ namespace bench
 	
 /*---------------------------------------------------------------------------------------------------------------------------------------------*/
 	
-	// If argv[i] is "--knots K" or "--knots=K", stores K in numKnots (0 if it is not a number), moves i to the
-	// last argument used and returns true.
-	inline bool parseKnotsFlag(int argc, char* argv[], int& i, std::size_t& numKnots)
+	// If argv[i] is the flag name ("--knots") as "--knots V" or "--knots=V", stores V in value (0 if it is not a
+	// number or missing, which the callers reject), moves i to the last argument used and returns true.
+	inline bool parseNumberFlag(int argc, char* argv[], int& i, std::string_view name, std::size_t& value)
 	{
 		std::string_view const arg = argv[i];
-		if (arg == "--knots")
+		if (arg == name)
 		{
-			numKnots = i + 1 < argc ? parseNumber(argv[++i]) : 0;
+			value = i + 1 < argc ? parseNumber(argv[++i]) : 0;
 			return true;
 		}
-		if (arg.starts_with("--knots="))
+		if (arg.size() > name.size() && arg.starts_with(name) && arg[name.size()] == '=')
 		{
-			numKnots = parseNumber(arg.substr(std::string_view("--knots=").size()));
+			value = parseNumber(arg.substr(name.size() + 1));
 			return true;
 		}
 		return false;

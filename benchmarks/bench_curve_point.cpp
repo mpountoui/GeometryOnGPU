@@ -49,10 +49,11 @@
 // The tables' one-time builds are timed separately, and the largest distance between each table
 // method's points and the direct ones is printed as a check that they agree.
 //
-//   bench_curve_point [N] [degree] [--knots K] [--svg]      defaults: N = 1000000, degree = 3
+//   bench_curve_point [--points N] [--degree P] [--knots K] [--svg]      defaults: N = 1000000, P = 3
 //
-// --knots K (or --knots=K) sets the number of knots (uniform and clamped, so K - degree - 1 control points;
-// K >= 2 * (degree + 1)). Without it the curve has 100 control points.
+// Every flag with a value also works as --name=V. --points N is the number of points evaluated per method.
+// --knots K sets the number of knots (uniform and clamped, so K - P - 1 control points; K >= 2 * (P + 1)).
+// Without it the curve has 100 control points.
 // --svg also saves a picture of the benchmark curve (xy projection) to svg/benchmark_curve.svg
 // next to the executable.
 //
@@ -75,7 +76,6 @@ namespace
 	using bench::timeCpuBuildOnce;
 	using bench::timeCpuInverseSpanLengthsBuildOnce;
 	using bench::makeBenchmarkCurve;
-	using bench::parseNumber;
 	using bench::secondsSince;
 	using bench::withThousands;
 	
@@ -635,42 +635,37 @@ namespace
 	
 /*---------------------------------------------------------------------------------------------------------------------------------------------*/
 	
-	// Handles argv[i] if it is a flag: --svg, or --knots K / --knots=K (the first form also consumes K, so it advances i).
-	// Returns false for a positional argument.
+	// Handles argv[i] if it is a flag: --svg, or --points / --degree / --knots with a value (the form "--knots K" also
+	// consumes K, so it advances i). Returns false for anything else.
 	bool parseFlag(int argc, char* argv[], int& i, Options& options)
 	{
+		using bench::parseNumberFlag;
 		std::string_view const arg = argv[i];
 		if (arg == "--svg")
 		{
 			options.writeSvg = true;
 			return true;
 		}
-		if (bench::parseKnotsFlag(argc, argv, i, options.numKnots))
+		if (parseNumberFlag(argc, argv, i, "--knots", options.numKnots))
 		{
 			options.knotsGiven = true;
 			return true;
 		}
-		return false;
+		return parseNumberFlag(argc, argv, i, "--points", options.count) || parseNumberFlag(argc, argv, i, "--degree", options.degree);
 	}
 	
 /*---------------------------------------------------------------------------------------------------------------------------------------------*/
 	
-	// [N] [degree] in that order, plus the optional flags --knots K and --svg anywhere.
+	// Named flags only, in any order; any other argument makes the options invalid.
 	Options parseOptions(int argc, char* argv[])
 	{
 		Options options{};
-		std::vector<std::string_view> numbers{};
-		for (int i = 1; i < argc; ++i)
+		for (int i = 1; i < argc && options.valid; ++i)
 		{
-			if (!parseFlag(argc, argv, i, options))
-			{
-				numbers.push_back(argv[i]);
-			}
+			options.valid = parseFlag(argc, argv, i, options);
 		}
-		options.count = numbers.size() > 0 ? parseNumber(numbers[0]) : options.count;
-		options.degree = numbers.size() > 1 ? parseNumber(numbers[1]) : options.degree;
 		options.numKnots = options.knotsGiven ? options.numKnots : kDefaultControlPoints + options.degree + 1;
-		options.valid = numbers.size() <= 2 && options.count >= 2 && options.degree >= 1 && options.degree <= static_cast<std::size_t>(geom::kMaxDegree) && options.numKnots >= 2 * (options.degree + 1);
+		options.valid = options.valid && options.count >= 2 && options.degree >= 1 && options.degree <= static_cast<std::size_t>(geom::kMaxDegree) && options.numKnots >= 2 * (options.degree + 1);
 		return options;
 	}
 }  // namespace
@@ -682,7 +677,8 @@ int main(int argc, char* argv[])
 	Options const options = parseOptions(argc, argv);
 	if (!options.valid)
 	{
-		std::println(stderr, "usage: bench_curve_point [N >= 2] [1 <= degree <= {}] [--knots K >= 2 * (degree + 1)] [--svg]", geom::kMaxDegree);
+		std::println(stderr, "usage: bench_curve_point [--points N >= 2] [--degree 1 <= P <= {}] [--knots K >= 2 * (P + 1)] [--svg]", geom::kMaxDegree);
+		std::println(stderr, "       defaults: N = 1000000, P = 3, K = P + 101 (100 control points); --name=V also works");
 		return 1;
 	}
 	int const degree = static_cast<int>(options.degree);

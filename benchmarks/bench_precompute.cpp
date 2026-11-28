@@ -35,7 +35,7 @@
 // table, span lookup), on the CPU with 1, 8 and all usable threads and on the GPU, and where the GPU's time goes.
 // Results in docs/benchmarks.md.
 //
-//   bench_precompute [degree] [--knots K]      defaults: degree = 3, K = 10004 (--knots=K also works)
+//   bench_precompute [--degree P] [--knots K]      defaults: P = 3, K = 10004 (--name=V also works)
 //
 // Every row is a rebuild: all memory is allocated before the clock starts. One warm-up first, so that
 // neither OpenMP creating its threads nor CUDA loading the kernels is timed.
@@ -50,7 +50,6 @@ namespace
 	using bench::fillLookupThreaded;
 	using bench::formatMicroseconds;
 	using bench::makeBenchmarkCurve;
-	using bench::parseNumber;
 	using bench::secondsSince;
 	using bench::speedInWords;
 	using bench::usableThreads;
@@ -108,7 +107,7 @@ namespace
 	
 /*---------------------------------------------------------------------------------------------------------------------------------------------*/
 	
-	// [degree], plus the optional flag --knots K anywhere; false in valid if the arguments make no sense.
+	// The flags --degree P and --knots K, in any order; false in valid if the arguments make no sense.
 	struct Options
 	{
 		std::size_t numKnots{kDefaultKnots};
@@ -118,17 +117,13 @@ namespace
 	
 	Options parseOptions(int argc, char* argv[])
 	{
+		using bench::parseNumberFlag;
 		Options options{};
-		std::vector<std::string_view> numbers{};
-		for (int i = 1; i < argc; ++i)
+		for (int i = 1; i < argc && options.valid; ++i)
 		{
-			if (!bench::parseKnotsFlag(argc, argv, i, options.numKnots))
-			{
-				numbers.push_back(argv[i]);
-			}
+			options.valid = parseNumberFlag(argc, argv, i, "--degree", options.degree) || parseNumberFlag(argc, argv, i, "--knots", options.numKnots);
 		}
-		options.degree = numbers.size() > 0 ? parseNumber(numbers[0]) : options.degree;
-		options.valid = numbers.size() <= 1 && options.degree >= 1 && options.degree <= static_cast<std::size_t>(geom::kMaxDegree) && options.numKnots >= 2 * (options.degree + 1);
+		options.valid = options.valid && options.degree >= 1 && options.degree <= static_cast<std::size_t>(geom::kMaxDegree) && options.numKnots >= 2 * (options.degree + 1);
 		return options;
 	}
 	
@@ -540,7 +535,8 @@ int main(int argc, char* argv[])
 	Options const options = parseOptions(argc, argv);
 	if (!options.valid)
 	{
-		std::println(stderr, "usage: bench_precompute [1 <= degree <= {}] [--knots K >= 2 * (degree + 1)]", geom::kMaxDegree);
+		std::println(stderr, "usage: bench_precompute [--degree 1 <= P <= {}] [--knots K >= 2 * (P + 1)]", geom::kMaxDegree);
+		std::println(stderr, "       defaults: P = 3, K = 10004; --name=V also works");
 		return 1;
 	}
 	int const degree = static_cast<int>(options.degree);

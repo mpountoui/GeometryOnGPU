@@ -143,7 +143,7 @@ endif()
 
 # ---- Benchmarks --------------------------------------------------------------------------
 # Programs that measure speed. They are not tests (CTest does not run them): build in Release
-# (the default here) and run them by hand, e.g.  ./build/bench_curve_point 1000000 3 --svg
+# (the default here) and run them by hand, e.g.  ./build/bench_curve_point --points 1000000 --degree 3 --svg
 add_executable(bench_curve_point benchmarks/bench_curve_point.cpp)
 target_compile_features(bench_curve_point PRIVATE cxx_std_23)
 target_link_libraries(bench_curve_point PRIVATE geom viz)

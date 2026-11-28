@@ -4,15 +4,15 @@ How to reproduce: build in Release (the default), then run the benchmark by hand
 
 ```
 cmake -S . -B build && cmake --build build
-./build/bench_curve_point [N] [degree] [--knots K] [--svg]   # queries on the CPU; --svg also saves build/svg/benchmark_curve.svg
-./build/bench_precompute [degree] [--knots K]                # with CUDA and OpenMP: all precomputation, CPU vs GPU
+./build/bench_curve_point [--points N] [--degree P] [--knots K] [--svg]   # queries; --svg also saves build/svg/benchmark_curve.svg
+./build/bench_precompute [--degree P] [--knots K]                         # with CUDA and OpenMP: all precomputation, CPU vs GPU
 ```
 
 ## Curve point evaluation, CPU baseline (`bench_curve_point`)
 
 What is measured: `out[k] = curve(u_k)` for N evenly spaced parameters, one thread, results
 written to a pre-allocated array. Curve: a rational 3D spiral (control points on a widening
-spiral in xy, rising in z, weights 0.5 to 1.5), 100 control points (or K - degree - 1 with
+spiral in xy, rising in z, weights 0.5 to 1.5), 100 control points (or K - P - 1 with
 `--knots K`), uniform clamped knots.
 Run with `--svg` to see it.
 Best of 5 runs after one warm-up. Code: `benchmarks/bench_curve_point.cpp`.
@@ -437,7 +437,7 @@ Observations:
 
 ## Whole precomputation, CPU threads vs GPU (`bench_precompute`, since 2026-11-08)
 
-`bench_precompute [degree] [--knots K]` (only with CUDA and OpenMP) times everything a curve needs before its first query
+`bench_precompute [--degree P] [--knots K]` (only with CUDA and OpenMP) times everything a curve needs before its first query
 as one job: 1 / h, basis table, curve table and span lookup. Every row is a rebuild (all memory allocated before the clock
 starts), after one warm-up build, so neither OpenMP creating its threads nor CUDA loading the kernels is timed.
 

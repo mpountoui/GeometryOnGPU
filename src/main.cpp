@@ -155,10 +155,9 @@ namespace
 	
 /*---------------------------------------------------------------------------------------------------------------------------------------------*/
 	
-	// --svg [directory]: writes the demo SVGs, by default to an "svg" folder next to the executable.
-	int runSvgDemo(int argc, char* argv[])
+	// Writes the demo SVGs to directory.
+	int runSvgDemo(std::filesystem::path const& directory)
 	{
-		std::filesystem::path const directory = (argc >= 3) ? std::filesystem::path(argv[2]) : std::filesystem::path(argv[0]).parent_path() / "svg";
 		try
 		{
 			writeDemoSvgs(directory);
@@ -170,16 +169,74 @@ namespace
 			return 1;
 		}
 	}
+	
+/*---------------------------------------------------------------------------------------------------------------------------------------------*/
+	
+	struct Options
+	{
+		bool writeSvg{false};
+		std::filesystem::path svgDirectory{};   // empty: an "svg" folder next to the executable
+		bool valid{true};
+	};
+	
+/*---------------------------------------------------------------------------------------------------------------------------------------------*/
+	
+	// Handles argv[i] if it is a flag: --svg, or --svg-dir DIR / --svg-dir=DIR (which also turn on --svg; the first
+	// form consumes DIR, so it advances i). Returns false for anything else, a missing DIR included.
+	bool parseFlag(int argc, char* argv[], int& i, Options& options)
+	{
+		std::string_view const arg = argv[i];
+		std::string_view const dirFlag = "--svg-dir";
+		if (arg == dirFlag && i + 1 < argc)
+		{
+			options.svgDirectory = argv[++i];
+		}
+		else if (arg.size() > dirFlag.size() + 1 && arg.starts_with(dirFlag) && arg[dirFlag.size()] == '=')
+		{
+			options.svgDirectory = arg.substr(dirFlag.size() + 1);
+		}
+		else if (arg != "--svg")
+		{
+			return false;
+		}
+		options.writeSvg = true;
+		return true;
+	}
+	
+/*---------------------------------------------------------------------------------------------------------------------------------------------*/
+	
+	// Named flags only, in any order; any other argument makes the options invalid.
+	Options parseOptions(int argc, char* argv[])
+	{
+		Options options{};
+		for (int i = 1; i < argc && options.valid; ++i)
+		{
+			options.valid = parseFlag(argc, argv, i, options);
+		}
+		if (options.svgDirectory.empty())
+		{
+			options.svgDirectory = std::filesystem::path(argv[0]).parent_path() / "svg";
+		}
+		return options;
+	}
 }  // namespace
 
 /*---------------------------------------------------------------------------------------------------------------------------------------------*/
 
+// geometry_on_gpu [--svg] [--svg-dir DIR]: lists the CUDA devices, or with --svg writes the demo SVGs to an "svg"
+// folder next to the executable (--svg-dir DIR, or --svg-dir=DIR, writes them to DIR instead).
 int main(int argc, char* argv[])
 {
-	std::cout << "GeometryOnGPU\n";
-	if (argc >= 2 && std::string_view(argv[1]) == "--svg")
+	Options const options = parseOptions(argc, argv);
+	if (!options.valid)
 	{
-		return runSvgDemo(argc, argv);
+		std::cerr << "usage: geometry_on_gpu [--svg] [--svg-dir DIR]\n";
+		return 1;
+	}
+	std::cout << "GeometryOnGPU\n";
+	if (options.writeSvg)
+	{
+		return runSvgDemo(options.svgDirectory);
 	}
 	return printCudaDevices() ? 0 : 1;
 }
