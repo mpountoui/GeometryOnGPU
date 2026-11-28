@@ -15,6 +15,7 @@
 #include <cuda_runtime.h>
 
 #include "bench_common.hpp"
+#include "bench_gpu.hpp"
 #include "bench_table_builds.hpp"
 #include "bench_threaded.hpp"
 #include "geom/basis_table.hpp"
@@ -52,6 +53,8 @@ namespace
 	using bench::makeBenchmarkCurve;
 	using bench::secondsSince;
 	using bench::speedInWords;
+	using bench::timeOnGpu;
+	using bench::timeOnHost;
 	using bench::usableThreads;
 	using bench::withThousands;
 	
@@ -197,21 +200,11 @@ namespace
 	
 /*---------------------------------------------------------------------------------------------------------------------------------------------*/
 	
+	// Only the control points changed: the curve table, from the basis table already in host. One thread is the
+	// library's sequential code, as in fillAll.
 	template <std::floating_point T>
-	double timeCpuAll(geom::NurbsCurve<T> const& curve, geom::SpanLookup<T> const& lookup, int threads, HostTables<T>& host)
+	void fillCurve(geom::NurbsCurve<T> const& curve, int threads, HostTables<T>& host)
 	{
-		Clock::time_point const start = Clock::now();
-		fillAll<T>(curve, lookup, threads, host);
-		return secondsSince(start);
-	}
-	
-/*---------------------------------------------------------------------------------------------------------------------------------------------*/
-	
-	// Only the control points changed: the curve table, from the basis table already in host.
-	template <std::floating_point T>
-	double timeCpuPointsChanged(geom::NurbsCurve<T> const& curve, int threads, HostTables<T>& host)
-	{
-		Clock::time_point const start = Clock::now();
 		if (threads == 1)
 		{
 			geom::fillCurveTable<T>(curve.degree(), host.basis, curve.weightedControlPoints(), host.curve);
@@ -220,7 +213,6 @@ namespace
 		{
 			fillCurveThreaded<T>(curve.degree(), host.basis, curve.weightedControlPoints(), host.curve, threads);
 		}
-		return secondsSince(start);
 	}
 	
 /*---------------------------------------------------------------------------------------------------------------------------------------------*/
@@ -253,8 +245,8 @@ namespace
 		for (int const threads : threadCounts)
 		{
 			fillAll<T>(curve, lookup, threads, host);
-			t.all.cpuSeconds.push_back(bestOf([&] { return timeCpuAll<T>(curve, lookup, threads, host); }));
-			t.pointsChanged.cpuSeconds.push_back(bestOf([&] { return timeCpuPointsChanged<T>(curve, threads, host); }));
+			t.all.cpuSeconds.push_back(bestOf([&] { return timeOnHost([&] { fillAll<T>(curve, lookup, threads, host); }); }));
+			t.pointsChanged.cpuSeconds.push_back(bestOf([&] { return timeOnHost([&] { fillCurve<T>(curve, threads, host); }); }));
 			t.threadedMatches = t.threadedMatches && tablesEqual(host, reference);
 		}
 	}
@@ -284,59 +276,28 @@ namespace
 	
 /*---------------------------------------------------------------------------------------------------------------------------------------------*/
 	
-	// The four kernels, with events around them.
+	// Everything with the copies: upload the inputs, the kernels, download what queries on the CPU would need (the
+	// basis table stays on the GPU). The downloads wait for the GPU.
 	template <std::floating_point T>
-	double timeGpuAllCompute(int degree, DeviceTables<T>& device)
+	void runAllWithCopies(geom::NurbsCurve<T> const& curve, DeviceTables<T>& device, HostTables<T>& host)
 	{
-		gpu::CudaEvent start{};
-		gpu::CudaEvent stop{};
-		start.record();
-		launchAllKernels<T>(degree, device);
-		stop.record();
-		return gpu::elapsedSeconds(start, stop);
-	}
-	
-/*---------------------------------------------------------------------------------------------------------------------------------------------*/
-	
-	// What queries on the CPU would need: the basis table stays on the GPU.
-	template <std::floating_point T>
-	double timeGpuAllWithCopies(geom::NurbsCurve<T> const& curve, DeviceTables<T>& device, HostTables<T>& host)
-	{
-		Clock::time_point const start = Clock::now();
 		device.knots.upload(curve.knots());
 		device.points.upload(curve.weightedControlPoints());
 		launchAllKernels<T>(curve.degree(), device);
 		device.curve.coefficients.download(std::span<geom::Point4<T>>(host.curve));
 		device.inverseSpanLengths.download(std::span<T>(host.inverseSpanLengths));
 		device.lookup.firstSpans.download(std::span<std::uint32_t>(host.lookup));
-		return secondsSince(start);
-	}
-	
-/*---------------------------------------------------------------------------------------------------------------------------------------------*/
-	
-	// Only the control points changed: the curve kernel, with events around it.
-	template <std::floating_point T>
-	double timeGpuPointsChangedCompute(DeviceTables<T>& device)
-	{
-		gpu::CudaEvent start{};
-		gpu::CudaEvent stop{};
-		start.record();
-		gpu::fillCurveTableOnDevice<T>(device.basis, device.points, device.curve);
-		stop.record();
-		return gpu::elapsedSeconds(start, stop);
 	}
 	
 /*---------------------------------------------------------------------------------------------------------------------------------------------*/
 	
 	// Only the control points changed: upload them, the curve kernel, download the curve table.
 	template <std::floating_point T>
-	double timeGpuPointsChangedWithCopies(geom::NurbsCurve<T> const& curve, DeviceTables<T>& device, HostTables<T>& host)
+	void runPointsChangedWithCopies(geom::NurbsCurve<T> const& curve, DeviceTables<T>& device, HostTables<T>& host)
 	{
-		Clock::time_point const start = Clock::now();
 		device.points.upload(curve.weightedControlPoints());
 		gpu::fillCurveTableOnDevice<T>(device.basis, device.points, device.curve);
 		device.curve.coefficients.download(std::span<geom::Point4<T>>(host.curve));
-		return secondsSince(start);
 	}
 	
 /*---------------------------------------------------------------------------------------------------------------------------------------------*/
@@ -427,10 +388,10 @@ namespace
 		HostTables<T> host = allocateHostTables<T>(curve, lookup);
 		launchAllKernels<T>(curve.degree(), device);
 		gpu::checkCuda(cudaDeviceSynchronize());
-		t.all.gpuComputeSeconds = bestOf([&] { return timeGpuAllCompute<T>(curve.degree(), device); });
-		t.all.gpuWithCopiesSeconds = bestOf([&] { return timeGpuAllWithCopies<T>(curve, device, host); });
-		t.pointsChanged.gpuComputeSeconds = bestOf([&] { return timeGpuPointsChangedCompute<T>(device); });
-		t.pointsChanged.gpuWithCopiesSeconds = bestOf([&] { return timeGpuPointsChangedWithCopies<T>(curve, device, host); });
+		t.all.gpuComputeSeconds = bestOf([&] { return timeOnGpu([&] { launchAllKernels<T>(curve.degree(), device); }); });
+		t.all.gpuWithCopiesSeconds = bestOf([&] { return timeOnHost([&] { runAllWithCopies<T>(curve, device, host); }); });
+		t.pointsChanged.gpuComputeSeconds = bestOf([&] { return timeOnGpu([&] { gpu::fillCurveTableOnDevice<T>(device.basis, device.points, device.curve); }); });
+		t.pointsChanged.gpuWithCopiesSeconds = bestOf([&] { return timeOnHost([&] { runPointsChangedWithCopies<T>(curve, device, host); }); });
 		t.breakdown = measureBreakdown<T>(curve, device, host);
 	}
 	

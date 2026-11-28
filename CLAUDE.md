@@ -176,6 +176,9 @@ Record each with its reason, for example: "Kernel X assumes sorted input because
   GPU tests fill freed device memory with NaN first so a missed write fails (`tests/gpu_test_helpers.hpp`).
 - In a container `hardware_concurrency` ignores the CPU quota; threads above the quota are throttled for milliseconds.
   So `bench_precompute` measures up to the usable threads (it reads the cgroup limit).
+- CPU timings of small, branchy loops shift 10-20% with code placement alone: two identical copies of the span
+  lookup sweep in one binary differed by 1.1-1.2x (AMD EPYC 9354, GCC 14). Compare CPU numbers within one binary,
+  not between commits, before blaming or crediting a change.
 - `.cu` files get `-Wall -Wextra` but not `-Wpedantic`: nvcc forwards it to the host compiler, which then
   warns about every line marker in nvcc's generated code.
 

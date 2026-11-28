@@ -70,9 +70,9 @@
 namespace
 {
 	using bench::bestOf;
-	using bench::checksumSink;
 	using bench::Clock;
 	using bench::kRuns;
+	using bench::timeBuildOnce;
 	using bench::timeCpuBuildOnce;
 	using bench::timeCpuInverseSpanLengthsBuildOnce;
 	using bench::makeBenchmarkCurve;
@@ -215,71 +215,56 @@ namespace
 /*---------------------------------------------------------------------------------------------------------------------------------------------*/
 	
 #ifdef _OPENMP
-	// The 1 / h array with OpenMP, allocation included.
+	// The 1 / h array with OpenMP, into a new vector.
 	template <std::floating_point T>
-	double timeThreadedInverseSpanLengthsBuild(geom::NurbsCurve<T> const& curve, int threads)
+	std::vector<T> buildInverseSpanLengthsThreaded(geom::NurbsCurve<T> const& curve, int threads)
 	{
-		Clock::time_point const start = Clock::now();
 		std::vector<T> inverseSpanLengths(curve.knots().size() - 2 * static_cast<std::size_t>(curve.degree()) - 1);
 		bench::fillInverseSpanLengthsThreaded<T>(curve.degree(), curve.knots(), inverseSpanLengths, threads);
-		double const seconds = secondsSince(start);
-		checksumSink = checksumSink + static_cast<double>(inverseSpanLengths.back());
-		return seconds;
+		return inverseSpanLengths;
 	}
 	
 /*---------------------------------------------------------------------------------------------------------------------------------------------*/
 	
-	// The basis table with OpenMP, allocation included.
+	// The basis table with OpenMP, into a new vector.
 	template <std::floating_point T>
-	double timeThreadedBasisBuild(geom::NurbsCurve<T> const& curve, int threads)
+	std::vector<T> buildBasisThreaded(geom::NurbsCurve<T> const& curve, int threads)
 	{
 		auto const p = static_cast<std::size_t>(curve.degree());
-		Clock::time_point const start = Clock::now();
 		std::vector<T> basis((curve.knots().size() - 2 * p - 1) * (p + 1) * (p + 1));
 		bench::fillBasisThreaded<T>(curve.degree(), curve.knots(), basis, threads);
-		double const seconds = secondsSince(start);
-		checksumSink = checksumSink + static_cast<double>(basis.back());
-		return seconds;
+		return basis;
 	}
 	
 /*---------------------------------------------------------------------------------------------------------------------------------------------*/
 	
-	// The curve table with OpenMP, allocation included. Its basis table is built inside and freed inside, as in
-	// the CurveTable(curve) constructor.
+	// The curve table with OpenMP, into a new vector. Its basis table is built and freed inside, as in the
+	// CurveTable(curve) constructor.
 	template <std::floating_point T>
-	double timeThreadedCurveBuild(geom::NurbsCurve<T> const& curve, int threads)
+	std::vector<geom::Point4<T>> buildCurveThreaded(geom::NurbsCurve<T> const& curve, int threads)
 	{
 		auto const p = static_cast<std::size_t>(curve.degree());
-		std::size_t const numSpans = curve.knots().size() - 2 * p - 1;
-		Clock::time_point const start = Clock::now();
-		std::vector<geom::Point4<T>> table(numSpans * (p + 1));
-		{
-			std::vector<T> basis(numSpans * (p + 1) * (p + 1));
-			bench::fillBasisThreaded<T>(curve.degree(), curve.knots(), basis, threads);
-			bench::fillCurveThreaded<T>(curve.degree(), basis, curve.weightedControlPoints(), table, threads);
-		}
-		double const seconds = secondsSince(start);
-		checksumSink = checksumSink + static_cast<double>(table.back().w);
-		return seconds;
+		std::vector<geom::Point4<T>> table((curve.knots().size() - 2 * p - 1) * (p + 1));
+		std::vector<T> const basis = buildBasisThreaded<T>(curve, threads);
+		bench::fillCurveThreaded<T>(curve.degree(), basis, curve.weightedControlPoints(), table, threads);
+		return table;
 	}
 	
 /*---------------------------------------------------------------------------------------------------------------------------------------------*/
 	
-	// The lookup table with OpenMP, allocation included. lookup only provides the domain values.
+	// The lookup table with OpenMP, into a new vector. lookup only provides the domain values.
 	template <std::floating_point T>
-	double timeThreadedLookupBuild(geom::NurbsCurve<T> const& curve, geom::SpanLookup<T> const& lookup, int threads)
+	std::vector<std::uint32_t> buildLookupThreaded(geom::NurbsCurve<T> const& curve, geom::SpanLookup<T> const& lookup, int threads)
 	{
-		Clock::time_point const start = Clock::now();
 		std::vector<std::uint32_t> cells(lookup.firstSpans().size());
 		bench::fillLookupThreaded<T>(curve.degree(), curve.knots(), lookup, cells, threads);
-		double const seconds = secondsSince(start);
-		checksumSink = checksumSink + static_cast<double>(cells.back());
-		return seconds;
+		return cells;
 	}
 	
 /*---------------------------------------------------------------------------------------------------------------------------------------------*/
 	
-	// The same builds as measureTableBuilds, with all usable threads. Nothing to do on a single thread.
+	// The same builds as measureTableBuilds, with all usable threads, allocation included. Nothing to do on a
+	// single thread.
 	template <std::floating_point T>
 	void measureThreadedBuilds(geom::NurbsCurve<T> const& curve, MethodTimes& c)
 	{
@@ -290,10 +275,10 @@ namespace
 		}
 		geom::SpanLookup<T> const lookup(curve);
 		c.buildThreads = threads;
-		c.threadedInvHBuildSeconds   = bestOf([&] { return timeThreadedInverseSpanLengthsBuild<T>(curve, threads); });
-		c.threadedBasisBuildSeconds  = bestOf([&] { return timeThreadedBasisBuild<T>(curve, threads); });
-		c.threadedCurveBuildSeconds  = bestOf([&] { return timeThreadedCurveBuild<T>(curve, threads); });
-		c.threadedLookupBuildSeconds = bestOf([&] { return timeThreadedLookupBuild<T>(curve, lookup, threads); });
+		c.threadedInvHBuildSeconds   = bestOf([&] { return timeBuildOnce([&] { return buildInverseSpanLengthsThreaded<T>(curve, threads); }); });
+		c.threadedBasisBuildSeconds  = bestOf([&] { return timeBuildOnce([&] { return buildBasisThreaded<T>(curve, threads); }); });
+		c.threadedCurveBuildSeconds  = bestOf([&] { return timeBuildOnce([&] { return buildCurveThreaded<T>(curve, threads); }); });
+		c.threadedLookupBuildSeconds = bestOf([&] { return timeBuildOnce([&] { return buildLookupThreaded<T>(curve, lookup, threads); }); });
 	}
 	
 /*---------------------------------------------------------------------------------------------------------------------------------------------*/

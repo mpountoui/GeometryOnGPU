@@ -90,21 +90,12 @@ namespace bench
 	
 /*---------------------------------------------------------------------------------------------------------------------------------------------*/
 	
-	// One thread's chunk [first, last) of the cells: one findSpan for its first cell, then the CPU's sweep.
+	// One thread's chunk [first, last) of the cells: one findSpan for its first cell, then the library's sweep.
 	template <std::floating_point T>
 	void fillLookupChunk(int degree, std::span<T const> knots, geom::SpanLookup<T> const& lookup, std::span<std::uint32_t> cells, std::size_t first, std::size_t last)
 	{
-		std::size_t const n = knots.size() - static_cast<std::size_t>(degree) - 2;
-		std::size_t span = geom::detail::firstSpanOfCell<T>(first, degree, knots, lookup.start(), lookup.cellsPerUnit());
-		for (std::size_t cell = first; cell < last; ++cell)
-		{
-			T const leftEdge = geom::detail::cellLeftEdge<T>(cell, lookup.start(), lookup.cellsPerUnit());
-			while (span < n && leftEdge >= knots[span + 1])
-			{
-				++span;
-			}
-			cells[cell] = static_cast<std::uint32_t>(span);
-		}
+		std::size_t const span = geom::detail::firstSpanOfCell<T>(first, degree, knots, lookup.start(), lookup.cellsPerUnit());
+		geom::detail::sweepLookupCells<T>(degree, knots, lookup.start(), lookup.cellsPerUnit(), cells, first, last, span);
 	}
 	
 /*---------------------------------------------------------------------------------------------------------------------------------------------*/

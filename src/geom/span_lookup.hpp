@@ -95,6 +95,12 @@ namespace geom
 		// cell. The edge is clamped to b because rounding can push it past the end, outside findSpan's domain.
 		template <std::floating_point T>
 		GEOM_HD std::uint32_t firstSpanOfCell(std::size_t cell, int degree, std::span<T const> knots, T start, T cellsPerUnit);
+		
+		// Fills the cells [first, last) of firstSpans with the span of each cell's left edge, walking forward from
+		// span, the span of cell first's left edge or one before it. fillSpanLookup is one sweep over all cells; a
+		// threaded build gives each thread its own range, starting from that range's firstSpanOfCell.
+		template <std::floating_point T>
+		void sweepLookupCells(int degree, std::span<T const> knots, T start, T cellsPerUnit, std::span<std::uint32_t> firstSpans, std::size_t first, std::size_t last, std::size_t span);
 	}  // namespace detail
 	
 /*---------------------------------------------------------------------------------------------------------------------------------------------*/
@@ -192,23 +198,11 @@ namespace geom
 	
 /*---------------------------------------------------------------------------------------------------------------------------------------------*/
 	
-	// The left edges increase with the cell, so the span only moves forward. It stops at n, which
-	// also covers a left edge that rounding pushed to b.
+	// One sweep over all cells, from the first span, p.
 	template <std::floating_point T>
 	void fillSpanLookup(int degree, std::span<T const> knots, T start, T cellsPerUnit, std::span<std::uint32_t> firstSpans)
 	{
-		auto const p = static_cast<std::size_t>(degree);
-		std::size_t const n = knots.size() - p - 2;
-		std::size_t span = p;
-		for (std::size_t cell = 0; cell < firstSpans.size(); ++cell)
-		{
-			T const leftEdge = detail::cellLeftEdge<T>(cell, start, cellsPerUnit);
-			while (span < n && leftEdge >= knots[span + 1])
-			{
-				++span;
-			}
-			firstSpans[cell] = static_cast<std::uint32_t>(span);
-		}
+		detail::sweepLookupCells<T>(degree, knots, start, cellsPerUnit, firstSpans, 0, firstSpans.size(), static_cast<std::size_t>(degree));
 	}
 	
 /*---------------------------------------------------------------------------------------------------------------------------------------------*/
@@ -276,5 +270,24 @@ namespace geom
 		T const end = knots[knots.size() - 1 - static_cast<std::size_t>(degree)];
 		T const leftEdge = cellLeftEdge<T>(cell, start, cellsPerUnit);
 		return static_cast<std::uint32_t>(findSpan<T>(degree, knots, leftEdge < end ? leftEdge : end));
+	}
+	
+/*---------------------------------------------------------------------------------------------------------------------------------------------*/
+	
+	// The left edges increase with the cell, so the span only moves forward. It stops at n, which
+	// also covers a left edge that rounding pushed to b.
+	template <std::floating_point T>
+	void detail::sweepLookupCells(int degree, std::span<T const> knots, T start, T cellsPerUnit, std::span<std::uint32_t> firstSpans, std::size_t first, std::size_t last, std::size_t span)
+	{
+		std::size_t const n = knots.size() - static_cast<std::size_t>(degree) - 2;
+		for (std::size_t cell = first; cell < last; ++cell)
+		{
+			T const leftEdge = cellLeftEdge<T>(cell, start, cellsPerUnit);
+			while (span < n && leftEdge >= knots[span + 1])
+			{
+				++span;
+			}
+			firstSpans[cell] = static_cast<std::uint32_t>(span);
+		}
 	}
 }  // namespace geom

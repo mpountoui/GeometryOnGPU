@@ -77,6 +77,18 @@ namespace bench
 	
 /*---------------------------------------------------------------------------------------------------------------------------------------------*/
 	
+	// The host clock around work(). For work on the GPU this only measures until the last call returns: a
+	// launch returns at once, a download waits (gpu: timeOnGpu, timeUntilGpuDone).
+	template <typename Work>
+	double timeOnHost(Work const& work)
+	{
+		Clock::time_point const start = Clock::now();
+		work();
+		return secondsSince(start);
+	}
+	
+/*---------------------------------------------------------------------------------------------------------------------------------------------*/
+	
 	// The smallest result of measure(), which returns seconds, over at least kRuns runs and kMinSeconds in
 	// total. A fixed few runs are not enough for short measurements: best of 5 builds of ~0.5 ms came out
 	// 1.5-2.7x too slow and differed between runs (the CPU had probably not reached full speed yet).
@@ -145,7 +157,23 @@ namespace bench
 	
 /*---------------------------------------------------------------------------------------------------------------------------------------------*/
 	
-	// A value that depends on the whole build, so the compiler cannot drop the builds timeCpuBuildOnce times.
+	// A value that depends on the whole build, so the compiler cannot drop the builds timeBuildOnce times.
+	template <typename Number> requires std::integral<Number> || std::floating_point<Number>
+	double sinkValue(std::vector<Number> const& values)
+	{
+		return static_cast<double>(values.back());
+	}
+	
+/*---------------------------------------------------------------------------------------------------------------------------------------------*/
+	
+	template <std::floating_point T>
+	double sinkValue(std::vector<geom::Point4<T>> const& points)
+	{
+		return static_cast<double>(points.back().w);
+	}
+	
+/*---------------------------------------------------------------------------------------------------------------------------------------------*/
+	
 	template <std::floating_point T>
 	double sinkValue(geom::BasisTable<T> const& table)
 	{
@@ -170,29 +198,34 @@ namespace bench
 	
 /*---------------------------------------------------------------------------------------------------------------------------------------------*/
 	
-	// A build once of a table (BasisTable, CurveTable or SpanLookup) from the curve: its constructor,
-	// allocation included.
-	template <typename Table, std::floating_point T>
-	double timeCpuBuildOnce(geom::NurbsCurve<T> const& curve)
+	// The host clock around build(), which returns what it built (a table or a host vector; sinkValue must accept
+	// it), allocation included. The result is freed after the clock stops: a build once keeps its result.
+	template <typename Build>
+	double timeBuildOnce(Build const& build)
 	{
 		Clock::time_point const start = Clock::now();
-		Table const table(curve);
+		auto const result = build();
 		double const seconds = secondsSince(start);
-		checksumSink = checksumSink + sinkValue(table);
+		checksumSink = checksumSink + sinkValue(result);
 		return seconds;
 	}
 	
 /*---------------------------------------------------------------------------------------------------------------------------------------------*/
 	
-	// A build once of the 1 / h array, allocation included.
+	// A build once of a table (BasisTable, CurveTable or SpanLookup) from the curve: its constructor.
+	template <typename Table, std::floating_point T>
+	double timeCpuBuildOnce(geom::NurbsCurve<T> const& curve)
+	{
+		return timeBuildOnce([&curve] { return Table(curve); });
+	}
+	
+/*---------------------------------------------------------------------------------------------------------------------------------------------*/
+	
+	// A build once of the 1 / h array.
 	template <std::floating_point T>
 	double timeCpuInverseSpanLengthsBuildOnce(geom::NurbsCurve<T> const& curve)
 	{
-		Clock::time_point const start = Clock::now();
-		std::vector<T> const inverseSpanLengths = geom::buildInverseSpanLengths<T>(curve.degree(), curve.knots());
-		double const seconds = secondsSince(start);
-		checksumSink = checksumSink + static_cast<double>(inverseSpanLengths.back());
-		return seconds;
+		return timeBuildOnce([&curve] { return geom::buildInverseSpanLengths<T>(curve.degree(), curve.knots()); });
 	}
 	
 /*---------------------------------------------------------------------------------------------------------------------------------------------*/

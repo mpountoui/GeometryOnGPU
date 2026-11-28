@@ -13,6 +13,7 @@
 #include <cuda_runtime.h>
 
 #include "bench_common.hpp"
+#include "bench_gpu.hpp"
 #include "bench_table_builds.hpp"
 #include "geom/basis_table.hpp"
 #include "geom/curve_table.hpp"
@@ -21,7 +22,6 @@
 #include "geom/span_lookup.hpp"
 #include "gpu/basis_table_gpu.hpp"
 #include "gpu/cuda_check.hpp"
-#include "gpu/cuda_event.hpp"
 #include "gpu/curve_table_gpu.hpp"
 #include "gpu/device_buffer.hpp"
 #include "gpu/inverse_span_lengths_gpu.hpp"
@@ -37,16 +37,15 @@
 namespace
 {
 	using bench::bestOf;
-	using bench::checksumSink;
-	using bench::Clock;
 	using bench::formatMicroseconds;
 	using bench::kMinSeconds;
 	using bench::kRuns;
 	using bench::makeBenchmarkCurve;
-	using bench::secondsSince;
-	using bench::sinkValue;
+	using bench::timeBuildOnce;
 	using bench::timeCpuBuildOnce;
-	using bench::timeCpuInverseSpanLengthsBuildOnce;
+	using bench::timeOnGpu;
+	using bench::timeOnHost;
+	using bench::timeUntilGpuDone;
 	using bench::withThousands;
 	
 /*---------------------------------------------------------------------------------------------------------------------------------------------*/
@@ -70,14 +69,20 @@ namespace
 		double gpuSeconds{};
 	};
 	
-	// The basis table rows of one type (bestOf, except the first build), in the printed order.
+	// The rows the basis table, the 1 / h array and the span lookup have in common (bestOf, except the first
+	// build), in the printed order.
+	struct BuildTimes
+	{
+		CpuGpu rebuildCompute{};        // CPU fill function vs the kernel alone (CUDA events)
+		CpuGpu rebuildWithCopies{};     // CPU fill function vs upload knots, kernel, download into existing memory
+		CpuGpu buildOnceCompute{};      // CPU build vs the GPU build until done (knots already on the device)
+		CpuGpu buildOnceWithCopies{};   // CPU build vs allocate and upload knots, build, download into new host memory
+		CpuGpu firstBuild{};            // the same, the type's first time (float's basis table: also starts CUDA)
+	};
+	
 	struct BasisTableTimes
 	{
-		CpuGpu rebuildCompute{};        // CPU fillBasisTable vs the kernel alone (CUDA events)
-		CpuGpu rebuildWithCopies{};     // CPU fillBasisTable vs upload knots, kernel, download into existing memory
-		CpuGpu buildOnceCompute{};      // CPU constructor vs buildBasisTableOnDevice until done (knots on the device)
-		CpuGpu buildOnceWithCopies{};   // CPU constructor vs allocate and upload knots, build, download into new vectors
-		CpuGpu firstBuild{};            // the same, the type's first time (float: also starts CUDA)
+		BuildTimes rows{};
 		double difference{};            // largest |GPU - CPU| over all coefficients
 	};
 	
@@ -91,105 +96,45 @@ namespace
 		double difference{};               // largest |GPU - CPU| over all coefficient components
 	};
 	
-	// The rows of the 1 / h array of one type (bestOf), in the printed order.
 	struct InverseSpanLengthTimes
 	{
-		CpuGpu rebuildCompute{};        // CPU fillInverseSpanLengths vs the kernel alone (CUDA events)
-		CpuGpu rebuildWithCopies{};     // CPU fillInverseSpanLengths vs upload knots, kernel, download
-		CpuGpu buildOnceCompute{};      // CPU buildInverseSpanLengths vs buildInverseSpanLengthsOnDevice until done (knots on the device)
-		CpuGpu buildOnceWithCopies{};   // CPU buildInverseSpanLengths vs allocate and upload knots, build, download into a new vector
-		CpuGpu firstBuild{};            // the same, the type's first time (loads the 1 / h kernel)
+		BuildTimes rows{};
 		std::size_t differingValues{};  // values that differ from the CPU's; should be 0
 	};
 	
-	// The span lookup rows of one type (bestOf, except the first build), in the printed order.
 	struct SpanLookupTimes
 	{
-		CpuGpu rebuildCompute{};        // CPU fillSpanLookup vs the kernel alone (CUDA events)
-		CpuGpu rebuildWithCopies{};     // CPU fillSpanLookup vs upload knots, kernel, download into existing memory
-		CpuGpu buildOnceCompute{};      // CPU constructor vs buildSpanLookupOnDevice until done (knots on the device)
-		CpuGpu buildOnceWithCopies{};   // CPU constructor vs allocate and upload knots, build, download into a new vector
-		CpuGpu firstBuild{};            // the same, the type's first time (loads the lookup kernel)
+		BuildTimes rows{};
 		std::size_t differingCells{};   // cells whose span differs from the CPU's; should be 0
 	};
 	
 /*---------------------------------------------------------------------------------------------------------------------------------------------*/
 	
-	// Basis table, rebuild, CPU: into existing memory.
-	template <std::floating_point T>
-	double timeCpuBasisRebuild(geom::NurbsCurve<T> const& curve, std::vector<T>& host)
+	// The build once rows, from three builds that each return what they built: on the CPU, on the GPU from knots
+	// already there (gpuBuild(deviceKnots)), and on the GPU with the copies, into new host memory. The first build
+	// comes first, so that it pays for loading the kernel (float's basis table, the program's first CUDA call, also
+	// for starting CUDA); the knots are uploaded only after it, for the same reason.
+	template <std::floating_point T, typename CpuBuild, typename GpuBuild, typename GpuBuildWithCopies>
+	void measureBuildOnceRows(std::span<T const> knots, CpuBuild const& cpuBuild, GpuBuild const& gpuBuild, GpuBuildWithCopies const& gpuBuildWithCopies, BuildTimes& t)
 	{
-		Clock::time_point const start = Clock::now();
-		geom::fillBasisTable<T>(curve.degree(), curve.knots(), host);
-		return secondsSince(start);
-	}
-	
-/*---------------------------------------------------------------------------------------------------------------------------------------------*/
-	
-	// Basis table, rebuild incl. copies, GPU: new knots into the existing device buffer, the kernel into
-	// the existing device table, download into existing host memory.
-	template <std::floating_point T>
-	double timeGpuBasisRebuildWithCopies(std::span<T const> knots, gpu::DeviceBuffer<T>& deviceKnots, gpu::DeviceBasisTable<T>& table, std::vector<T>& host)
-	{
-		Clock::time_point const start = Clock::now();
-		deviceKnots.upload(knots);
-		gpu::fillBasisTableOnDevice<T>(deviceKnots, table);
-		table.coefficients.download(std::span<T>(host));
-		return secondsSince(start);
-	}
-	
-/*---------------------------------------------------------------------------------------------------------------------------------------------*/
-	
-	// A basis table built on the GPU and downloaded into new host vectors, as a one-off build would: allocate
-	// and upload the knots, build, download. The device buffers are temporaries, freed (cudaFree) on return.
-	template <std::floating_point T>
-	std::vector<T> buildBasisTableViaGpu(int degree, std::span<T const> knots)
-	{
+		t.firstBuild.gpuSeconds = timeBuildOnce(gpuBuildWithCopies);
+		double const cpuSeconds = bestOf([&] { return timeBuildOnce(cpuBuild); });
 		gpu::DeviceBuffer<T> const deviceKnots{knots};
-		gpu::DeviceBasisTable<T> const table = gpu::buildBasisTableOnDevice<T>(degree, deviceKnots);
-		return table.coefficients.download();
+		t.buildOnceCompute = {cpuSeconds, bestOf([&] { return timeUntilGpuDone([&] { return gpuBuild(deviceKnots); }); })};
+		t.buildOnceWithCopies = {cpuSeconds, bestOf([&] { return timeBuildOnce(gpuBuildWithCopies); })};
+		t.firstBuild.cpuSeconds = cpuSeconds;
 	}
 	
 /*---------------------------------------------------------------------------------------------------------------------------------------------*/
 	
-	// Basis table, build once incl. copies, GPU: buildBasisTableViaGpu, the free of its device temporaries
-	// included. The result is not freed in the timed region: the previous run's is freed before the clock
-	// starts (a single build has no previous result to free), this run's is kept in result.
-	template <std::floating_point T>
-	double timeGpuBasisBuildOnceWithCopies(int degree, std::span<T const> knots, std::vector<T>& result)
+	// The rebuild rows, from three fills into memory the caller allocated before: on the CPU, the kernel alone,
+	// and the kernel with the copies (upload the knots, download the result into existing host memory).
+	template <typename CpuFill, typename GpuFill, typename GpuFillWithCopies>
+	void measureRebuildRows(CpuFill const& cpuFill, GpuFill const& gpuFill, GpuFillWithCopies const& gpuFillWithCopies, BuildTimes& t)
 	{
-		result = {};
-		Clock::time_point const start = Clock::now();
-		result = buildBasisTableViaGpu<T>(degree, knots);
-		return secondsSince(start);
-	}
-	
-/*---------------------------------------------------------------------------------------------------------------------------------------------*/
-	
-	// buildBasisTableOnDevice with the knots already on the GPU. The launch returns at once, so the clock
-	// is read only after cudaDeviceSynchronize, which waits until the GPU is done.
-	template <std::floating_point T>
-	double timeGpuBasisBuildOnceCompute(int degree, gpu::DeviceBuffer<T> const& knots)
-	{
-		Clock::time_point const start = Clock::now();
-		gpu::DeviceBasisTable<T> const table = gpu::buildBasisTableOnDevice<T>(degree, knots);
-		gpu::checkCuda(cudaDeviceSynchronize());
-		return secondsSince(start);
-	}
-	
-/*---------------------------------------------------------------------------------------------------------------------------------------------*/
-	
-	// The kernel alone: events directly around the launch, into an allocated table, so no allocation
-	// (which would leave the GPU idle between the events) is measured.
-	template <std::floating_point T>
-	double timeGpuBasisRebuildCompute(gpu::DeviceBuffer<T> const& knots, gpu::DeviceBasisTable<T>& table)
-	{
-		gpu::CudaEvent start{};
-		gpu::CudaEvent stop{};
-		start.record();
-		gpu::fillBasisTableOnDevice<T>(knots, table);
-		stop.record();
-		return gpu::elapsedSeconds(start, stop);
+		double const cpuSeconds = bestOf([&] { return timeOnHost(cpuFill); });
+		t.rebuildCompute = {cpuSeconds, bestOf([&] { return timeOnGpu(gpuFill); })};
+		t.rebuildWithCopies = {cpuSeconds, bestOf([&] { return timeOnHost(gpuFillWithCopies); })};
 	}
 	
 /*---------------------------------------------------------------------------------------------------------------------------------------------*/
@@ -203,106 +148,6 @@ namespace
 			result = std::max(result, std::abs(static_cast<double>(a[k]) - static_cast<double>(b[k])));
 		}
 		return result;
-	}
-	
-/*---------------------------------------------------------------------------------------------------------------------------------------------*/
-	
-	// The build once rows. The first build comes first, so that for the first type it also pays for starting
-	// CUDA. The GPU's last result is compared with cpuTable.
-	template <std::floating_point T>
-	void measureBasisBuildOnce(geom::NurbsCurve<T> const& curve, geom::BasisTable<T> const& cpuTable, BasisTableTimes& t)
-	{
-		std::vector<T> result{};
-		t.firstBuild.gpuSeconds = timeGpuBasisBuildOnceWithCopies<T>(curve.degree(), curve.knots(), result);
-		double const cpuSeconds = bestOf([&] { return timeCpuBuildOnce<geom::BasisTable<T>>(curve); });
-		gpu::DeviceBuffer<T> const deviceKnots{curve.knots()};
-		t.buildOnceCompute = {cpuSeconds, bestOf([&] { return timeGpuBasisBuildOnceCompute<T>(curve.degree(), deviceKnots); })};
-		t.buildOnceWithCopies = {cpuSeconds, bestOf([&] { return timeGpuBasisBuildOnceWithCopies<T>(curve.degree(), curve.knots(), result); })};
-		t.firstBuild.cpuSeconds = cpuSeconds;
-		t.difference = std::max(t.difference, maxDifference<T>(cpuTable.coefficients(), result));
-	}
-	
-/*---------------------------------------------------------------------------------------------------------------------------------------------*/
-	
-	// The rebuild rows, with all host and device memory allocated here, before timing. The GPU's last result
-	// is compared with cpuTable.
-	template <std::floating_point T>
-	void measureBasisRebuild(geom::NurbsCurve<T> const& curve, geom::BasisTable<T> const& cpuTable, BasisTableTimes& t)
-	{
-		std::vector<T> host(cpuTable.coefficients().size());
-		double const cpuSeconds = bestOf([&] { return timeCpuBasisRebuild<T>(curve, host); });
-		gpu::DeviceBuffer<T> deviceKnots{curve.knots()};
-		gpu::DeviceBasisTable<T> table = gpu::allocateBasisTableOnDevice<T>(curve.degree(), curve.knots().size());
-		t.rebuildCompute = {cpuSeconds, bestOf([&] { return timeGpuBasisRebuildCompute<T>(deviceKnots, table); })};
-		t.rebuildWithCopies = {cpuSeconds, bestOf([&] { return timeGpuBasisRebuildWithCopies<T>(curve.knots(), deviceKnots, table, host); })};
-		t.difference = std::max(t.difference, maxDifference<T>(cpuTable.coefficients(), host));
-	}
-	
-/*---------------------------------------------------------------------------------------------------------------------------------------------*/
-	
-	// Build once first: it times the first build. cpuTable is the reference the GPU results are compared with.
-	template <std::floating_point T>
-	BasisTableTimes measureBasisTable(int degree, std::size_t numKnots)
-	{
-		geom::NurbsCurve<T> const curve = makeBenchmarkCurve<T>(degree, numKnots);
-		geom::BasisTable<T> const cpuTable(curve);
-		BasisTableTimes t{};
-		measureBasisBuildOnce<T>(curve, cpuTable, t);
-		measureBasisRebuild<T>(curve, cpuTable, t);
-		return t;
-	}
-	
-/*---------------------------------------------------------------------------------------------------------------------------------------------*/
-	
-	// Curve table stage 2, build once, CPU: the CurveTable constructor from a basis table built before.
-	template <std::floating_point T>
-	double timeCpuCurveStage2BuildOnce(geom::BasisTable<T> const& basis, std::span<geom::Point4<T> const> weightedPoints)
-	{
-		Clock::time_point const start = Clock::now();
-		geom::CurveTable<T> const table(basis, weightedPoints);
-		double const seconds = secondsSince(start);
-		checksumSink = checksumSink + sinkValue(table);
-		return seconds;
-	}
-	
-/*---------------------------------------------------------------------------------------------------------------------------------------------*/
-	
-	// A curve table built on the GPU and downloaded into a new host vector, as a one-off build would: allocate
-	// and upload knots and points, both builds, download. The device buffers (inputs, basis table, curve
-	// table) are temporaries, freed (cudaFree) on return.
-	template <std::floating_point T>
-	std::vector<geom::Point4<T>> buildCurveTableViaGpu(geom::NurbsCurve<T> const& curve)
-	{
-		gpu::DeviceBuffer<T> const deviceKnots{curve.knots()};
-		gpu::DeviceBuffer<geom::Point4<T>> const devicePoints{curve.weightedControlPoints()};
-		gpu::DeviceBasisTable<T> const basis = gpu::buildBasisTableOnDevice<T>(curve.degree(), deviceKnots);
-		gpu::DeviceCurveTable<T> const table = gpu::buildCurveTableOnDevice<T>(basis, devicePoints);
-		return table.coefficients.download();
-	}
-	
-/*---------------------------------------------------------------------------------------------------------------------------------------------*/
-	
-	// Curve table, build once incl. copies, GPU: buildCurveTableViaGpu, the free of its device temporaries
-	// included, the result's not (see timeGpuBasisBuildOnceWithCopies).
-	template <std::floating_point T>
-	double timeGpuCurveBuildOnceWithCopies(geom::NurbsCurve<T> const& curve, std::vector<geom::Point4<T>>& result)
-	{
-		result = {};
-		Clock::time_point const start = Clock::now();
-		result = buildCurveTableViaGpu<T>(curve);
-		return secondsSince(start);
-	}
-	
-/*---------------------------------------------------------------------------------------------------------------------------------------------*/
-	
-	// buildCurveTableOnDevice with the basis table and points already on the GPU, until the GPU is done.
-	template <std::floating_point T>
-	double timeGpuCurveStage2BuildOnceCompute(gpu::DeviceBasisTable<T> const& basis, gpu::DeviceBuffer<geom::Point4<T>> const& weightedPoints)
-	{
-		Clock::time_point const start = Clock::now();
-		gpu::DeviceCurveTable<T> const table = gpu::buildCurveTableOnDevice<T>(basis, weightedPoints);
-		gpu::checkCuda(cudaDeviceSynchronize());
-		return secondsSince(start);
 	}
 	
 /*---------------------------------------------------------------------------------------------------------------------------------------------*/
@@ -322,24 +167,110 @@ namespace
 	
 /*---------------------------------------------------------------------------------------------------------------------------------------------*/
 	
-	// The GPU build once rows. The first build comes first (it loads the curve kernel). The GPU's last result
-	// is compared with cpuTable.
-	template <std::floating_point T>
-	void measureCurveGpuBuildOnce(geom::NurbsCurve<T> const& curve, geom::CurveTable<T> const& cpuTable, CurveTableTimes& t)
+	// How many values differ between two arrays of the same size.
+	template <typename Value>
+	std::size_t countDiffering(std::span<Value const> a, std::span<Value const> b)
 	{
-		std::vector<geom::Point4<T>> result{};
-		t.firstBuild.gpuSeconds = timeGpuCurveBuildOnceWithCopies<T>(curve, result);
-		t.buildOnceWithCopies.gpuSeconds = bestOf([&] { return timeGpuCurveBuildOnceWithCopies<T>(curve, result); });
-		t.difference = std::max(t.difference, maxComponentDifference<T>(cpuTable.coefficients(), result));
+		std::size_t count = 0;
+		for (std::size_t k = 0; k < a.size(); ++k)
+		{
+			count += (a[k] != b[k]) ? 1 : 0;
+		}
+		return count;
 	}
 	
 /*---------------------------------------------------------------------------------------------------------------------------------------------*/
 	
-	// All CPU rows.
+	// A basis table built on the GPU and downloaded into new host vectors, as a one-off build would: allocate
+	// and upload the knots, build, download. The device buffers are temporaries, freed (cudaFree) on return.
+	template <std::floating_point T>
+	std::vector<T> buildBasisTableViaGpu(int degree, std::span<T const> knots)
+	{
+		gpu::DeviceBuffer<T> const deviceKnots{knots};
+		gpu::DeviceBasisTable<T> const table = gpu::buildBasisTableOnDevice<T>(degree, deviceKnots);
+		return table.coefficients.download();
+	}
+	
+/*---------------------------------------------------------------------------------------------------------------------------------------------*/
+	
+	// The build once rows of the basis table. The GPU's result is compared with cpuTable.
+	template <std::floating_point T>
+	void measureBasisBuildOnce(geom::NurbsCurve<T> const& curve, geom::BasisTable<T> const& cpuTable, BasisTableTimes& t)
+	{
+		auto const cpuBuild = [&curve] { return geom::BasisTable<T>(curve); };
+		auto const gpuBuild = [&curve](gpu::DeviceBuffer<T> const& knots) { return gpu::buildBasisTableOnDevice<T>(curve.degree(), knots); };
+		auto const gpuBuildWithCopies = [&curve] { return buildBasisTableViaGpu<T>(curve.degree(), curve.knots()); };
+		measureBuildOnceRows<T>(curve.knots(), cpuBuild, gpuBuild, gpuBuildWithCopies, t.rows);
+		t.difference = std::max(t.difference, maxDifference<T>(cpuTable.coefficients(), gpuBuildWithCopies()));
+	}
+	
+/*---------------------------------------------------------------------------------------------------------------------------------------------*/
+	
+	// The rebuild rows of the basis table, with all host and device memory allocated here, before timing. The
+	// GPU's last result is compared with cpuTable.
+	template <std::floating_point T>
+	void measureBasisRebuild(geom::NurbsCurve<T> const& curve, geom::BasisTable<T> const& cpuTable, BasisTableTimes& t)
+	{
+		std::vector<T> host(cpuTable.coefficients().size());
+		gpu::DeviceBuffer<T> deviceKnots{curve.knots()};
+		gpu::DeviceBasisTable<T> table = gpu::allocateBasisTableOnDevice<T>(curve.degree(), curve.knots().size());
+		auto const cpuFill = [&] { geom::fillBasisTable<T>(curve.degree(), curve.knots(), host); };
+		auto const gpuFill = [&] { gpu::fillBasisTableOnDevice<T>(deviceKnots, table); };
+		auto const gpuFillWithCopies = [&] { deviceKnots.upload(curve.knots()); gpuFill(); table.coefficients.download(std::span<T>(host)); };
+		measureRebuildRows(cpuFill, gpuFill, gpuFillWithCopies, t.rows);
+		t.difference = std::max(t.difference, maxDifference<T>(cpuTable.coefficients(), host));
+	}
+	
+/*---------------------------------------------------------------------------------------------------------------------------------------------*/
+	
+	// Build once first: it times the first build. cpuTable is the reference the GPU results are compared with.
+	template <std::floating_point T>
+	BasisTableTimes measureBasisTable(int degree, std::size_t numKnots)
+	{
+		geom::NurbsCurve<T> const curve = makeBenchmarkCurve<T>(degree, numKnots);
+		geom::BasisTable<T> const cpuTable(curve);
+		BasisTableTimes t{};
+		measureBasisBuildOnce<T>(curve, cpuTable, t);
+		measureBasisRebuild<T>(curve, cpuTable, t);
+		return t;
+	}
+	
+/*---------------------------------------------------------------------------------------------------------------------------------------------*/
+	
+	// A curve table built on the GPU and downloaded into a new host vector, as a one-off build would: allocate
+	// and upload knots and points, both builds, download. The device buffers (inputs, basis table, curve
+	// table) are temporaries, freed (cudaFree) on return.
+	template <std::floating_point T>
+	std::vector<geom::Point4<T>> buildCurveTableViaGpu(geom::NurbsCurve<T> const& curve)
+	{
+		gpu::DeviceBuffer<T> const deviceKnots{curve.knots()};
+		gpu::DeviceBuffer<geom::Point4<T>> const devicePoints{curve.weightedControlPoints()};
+		gpu::DeviceBasisTable<T> const basis = gpu::buildBasisTableOnDevice<T>(curve.degree(), deviceKnots);
+		gpu::DeviceCurveTable<T> const table = gpu::buildCurveTableOnDevice<T>(basis, devicePoints);
+		return table.coefficients.download();
+	}
+	
+/*---------------------------------------------------------------------------------------------------------------------------------------------*/
+	
+	// The GPU build once rows. The first build comes first (it loads the curve kernel). The GPU's result is
+	// compared with cpuTable.
+	template <std::floating_point T>
+	void measureCurveGpuBuildOnce(geom::NurbsCurve<T> const& curve, geom::CurveTable<T> const& cpuTable, CurveTableTimes& t)
+	{
+		auto const gpuBuildWithCopies = [&curve] { return buildCurveTableViaGpu<T>(curve); };
+		t.firstBuild.gpuSeconds = timeBuildOnce(gpuBuildWithCopies);
+		t.buildOnceWithCopies.gpuSeconds = bestOf([&] { return timeBuildOnce(gpuBuildWithCopies); });
+		t.difference = std::max(t.difference, maxComponentDifference<T>(cpuTable.coefficients(), gpuBuildWithCopies()));
+	}
+	
+/*---------------------------------------------------------------------------------------------------------------------------------------------*/
+	
+	// All CPU rows. Stage 2 is the CurveTable constructor from a basis table built before.
 	template <std::floating_point T>
 	void measureCurveCpu(geom::NurbsCurve<T> const& curve, geom::BasisTable<T> const& basis, CurveTableTimes& t)
 	{
-		t.stage2BuildOnceCompute.cpuSeconds = bestOf([&] { return timeCpuCurveStage2BuildOnce<T>(basis, curve.weightedControlPoints()); });
+		auto const stage2 = [&] { return geom::CurveTable<T>(basis, curve.weightedControlPoints()); };
+		t.stage2BuildOnceCompute.cpuSeconds = bestOf([&] { return timeBuildOnce(stage2); });
 		t.buildOnceWithCopies.cpuSeconds = bestOf([&] { return timeCpuBuildOnce<geom::CurveTable<T>>(curve); });
 		t.firstBuild.cpuSeconds = t.buildOnceWithCopies.cpuSeconds;
 	}
@@ -355,7 +286,8 @@ namespace
 		gpu::DeviceBuffer<geom::Point4<T>> const devicePoints{curve.weightedControlPoints()};
 		gpu::DeviceBasisTable<T> const basis = gpu::buildBasisTableOnDevice<T>(curve.degree(), deviceKnots);
 		gpu::checkCuda(cudaDeviceSynchronize());
-		t.stage2BuildOnceCompute.gpuSeconds = bestOf([&] { return timeGpuCurveStage2BuildOnceCompute<T>(basis, devicePoints); });
+		auto const stage2 = [&] { return gpu::buildCurveTableOnDevice<T>(basis, devicePoints); };
+		t.stage2BuildOnceCompute.gpuSeconds = bestOf([&] { return timeUntilGpuDone(stage2); });
 	}
 	
 /*---------------------------------------------------------------------------------------------------------------------------------------------*/
@@ -377,71 +309,6 @@ namespace
 	
 /*---------------------------------------------------------------------------------------------------------------------------------------------*/
 	
-	// How many values differ between two arrays of the same size.
-	template <typename Value>
-	std::size_t countDiffering(std::span<Value const> a, std::span<Value const> b)
-	{
-		std::size_t count = 0;
-		for (std::size_t k = 0; k < a.size(); ++k)
-		{
-			count += (a[k] != b[k]) ? 1 : 0;
-		}
-		return count;
-	}
-	
-/*---------------------------------------------------------------------------------------------------------------------------------------------*/
-	
-	// 1 / h, rebuild, CPU: into existing memory.
-	template <std::floating_point T>
-	double timeCpuInverseSpanLengthsRebuild(geom::NurbsCurve<T> const& curve, std::vector<T>& host)
-	{
-		Clock::time_point const start = Clock::now();
-		geom::fillInverseSpanLengths<T>(curve.degree(), curve.knots(), host);
-		return secondsSince(start);
-	}
-	
-/*---------------------------------------------------------------------------------------------------------------------------------------------*/
-	
-	// The 1 / h kernel alone: events directly around the launch, into an allocated buffer.
-	template <std::floating_point T>
-	double timeGpuInverseSpanLengthsRebuildCompute(int degree, gpu::DeviceBuffer<T> const& knots, gpu::DeviceBuffer<T>& inverseSpanLengths)
-	{
-		gpu::CudaEvent start{};
-		gpu::CudaEvent stop{};
-		start.record();
-		gpu::fillInverseSpanLengthsOnDevice<T>(degree, knots, inverseSpanLengths);
-		stop.record();
-		return gpu::elapsedSeconds(start, stop);
-	}
-	
-/*---------------------------------------------------------------------------------------------------------------------------------------------*/
-	
-	// 1 / h, rebuild incl. copies, GPU: new knots into the existing device buffer, the kernel, download
-	// into existing host memory.
-	template <std::floating_point T>
-	double timeGpuInverseSpanLengthsRebuildWithCopies(geom::NurbsCurve<T> const& curve, gpu::DeviceBuffer<T>& knots, gpu::DeviceBuffer<T>& inverseSpanLengths, std::vector<T>& host)
-	{
-		Clock::time_point const start = Clock::now();
-		knots.upload(curve.knots());
-		gpu::fillInverseSpanLengthsOnDevice<T>(curve.degree(), knots, inverseSpanLengths);
-		inverseSpanLengths.download(std::span<T>(host));
-		return secondsSince(start);
-	}
-	
-/*---------------------------------------------------------------------------------------------------------------------------------------------*/
-	
-	// buildInverseSpanLengthsOnDevice with the knots already on the GPU, until the GPU is done.
-	template <std::floating_point T>
-	double timeGpuInverseSpanLengthsBuildOnceCompute(int degree, gpu::DeviceBuffer<T> const& knots)
-	{
-		Clock::time_point const start = Clock::now();
-		gpu::DeviceBuffer<T> const inverseSpanLengths = gpu::buildInverseSpanLengthsOnDevice<T>(degree, knots);
-		gpu::checkCuda(cudaDeviceSynchronize());
-		return secondsSince(start);
-	}
-	
-/*---------------------------------------------------------------------------------------------------------------------------------------------*/
-	
 	// The 1 / h array built on the GPU and downloaded into a new host vector, as a one-off build would. The
 	// device buffers are temporaries, freed (cudaFree) on return.
 	template <std::floating_point T>
@@ -454,32 +321,15 @@ namespace
 	
 /*---------------------------------------------------------------------------------------------------------------------------------------------*/
 	
-	// 1 / h, build once incl. copies, GPU: the result is not freed in the timed region (see
-	// timeGpuBasisBuildOnceWithCopies).
-	template <std::floating_point T>
-	double timeGpuInverseSpanLengthsBuildOnceWithCopies(int degree, std::span<T const> knots, std::vector<T>& result)
-	{
-		result = {};
-		Clock::time_point const start = Clock::now();
-		result = buildInverseSpanLengthsViaGpu<T>(degree, knots);
-		return secondsSince(start);
-	}
-	
-/*---------------------------------------------------------------------------------------------------------------------------------------------*/
-	
-	// The build once rows of the 1 / h array. The first build comes first, so that it pays for loading the
-	// kernel. The GPU's last result is compared with reference.
+	// The build once rows of the 1 / h array. The GPU's result is compared with reference.
 	template <std::floating_point T>
 	void measureInverseSpanLengthsBuildOnce(geom::NurbsCurve<T> const& curve, std::span<T const> reference, InverseSpanLengthTimes& t)
 	{
-		std::vector<T> result{};
-		t.firstBuild.gpuSeconds = timeGpuInverseSpanLengthsBuildOnceWithCopies<T>(curve.degree(), curve.knots(), result);
-		double const cpuSeconds = bestOf([&] { return timeCpuInverseSpanLengthsBuildOnce<T>(curve); });
-		gpu::DeviceBuffer<T> const deviceKnots{curve.knots()};
-		t.buildOnceCompute = {cpuSeconds, bestOf([&] { return timeGpuInverseSpanLengthsBuildOnceCompute<T>(curve.degree(), deviceKnots); })};
-		t.buildOnceWithCopies = {cpuSeconds, bestOf([&] { return timeGpuInverseSpanLengthsBuildOnceWithCopies<T>(curve.degree(), curve.knots(), result); })};
-		t.firstBuild.cpuSeconds = cpuSeconds;
-		t.differingValues = t.differingValues + countDiffering<T>(reference, result);
+		auto const cpuBuild = [&curve] { return geom::buildInverseSpanLengths<T>(curve.degree(), curve.knots()); };
+		auto const gpuBuild = [&curve](gpu::DeviceBuffer<T> const& knots) { return gpu::buildInverseSpanLengthsOnDevice<T>(curve.degree(), knots); };
+		auto const gpuBuildWithCopies = [&curve] { return buildInverseSpanLengthsViaGpu<T>(curve.degree(), curve.knots()); };
+		measureBuildOnceRows<T>(curve.knots(), cpuBuild, gpuBuild, gpuBuildWithCopies, t.rows);
+		t.differingValues = t.differingValues + countDiffering<T>(reference, gpuBuildWithCopies());
 	}
 	
 /*---------------------------------------------------------------------------------------------------------------------------------------------*/
@@ -490,11 +340,12 @@ namespace
 	void measureInverseSpanLengthsRebuild(geom::NurbsCurve<T> const& curve, std::span<T const> reference, InverseSpanLengthTimes& t)
 	{
 		std::vector<T> host(reference.size());
-		double const cpuSeconds = bestOf([&] { return timeCpuInverseSpanLengthsRebuild<T>(curve, host); });
 		gpu::DeviceBuffer<T> deviceKnots{curve.knots()};
 		gpu::DeviceBuffer<T> inverseSpanLengths(host.size());
-		t.rebuildCompute = {cpuSeconds, bestOf([&] { return timeGpuInverseSpanLengthsRebuildCompute<T>(curve.degree(), deviceKnots, inverseSpanLengths); })};
-		t.rebuildWithCopies = {cpuSeconds, bestOf([&] { return timeGpuInverseSpanLengthsRebuildWithCopies<T>(curve, deviceKnots, inverseSpanLengths, host); })};
+		auto const cpuFill = [&] { geom::fillInverseSpanLengths<T>(curve.degree(), curve.knots(), host); };
+		auto const gpuFill = [&] { gpu::fillInverseSpanLengthsOnDevice<T>(curve.degree(), deviceKnots, inverseSpanLengths); };
+		auto const gpuFillWithCopies = [&] { deviceKnots.upload(curve.knots()); gpuFill(); inverseSpanLengths.download(std::span<T>(host)); };
+		measureRebuildRows(cpuFill, gpuFill, gpuFillWithCopies, t.rows);
 		t.differingValues = t.differingValues + countDiffering<T>(reference, host);
 	}
 	
@@ -514,45 +365,6 @@ namespace
 	
 /*---------------------------------------------------------------------------------------------------------------------------------------------*/
 	
-	// Span lookup, rebuild, CPU: into existing memory.
-	template <std::floating_point T>
-	double timeCpuSpanLookupRebuild(geom::NurbsCurve<T> const& curve, geom::SpanLookup<T> const& cpuLookup, std::vector<std::uint32_t>& host)
-	{
-		Clock::time_point const start = Clock::now();
-		geom::fillSpanLookup<T>(curve.degree(), curve.knots(), cpuLookup.start(), cpuLookup.cellsPerUnit(), host);
-		return secondsSince(start);
-	}
-	
-/*---------------------------------------------------------------------------------------------------------------------------------------------*/
-	
-	// The lookup kernel alone: events directly around the launch, into an allocated table.
-	template <std::floating_point T>
-	double timeGpuSpanLookupRebuildCompute(gpu::DeviceBuffer<T> const& knots, gpu::DeviceSpanLookup<T>& lookup)
-	{
-		gpu::CudaEvent start{};
-		gpu::CudaEvent stop{};
-		start.record();
-		gpu::fillSpanLookupOnDevice<T>(knots, lookup);
-		stop.record();
-		return gpu::elapsedSeconds(start, stop);
-	}
-	
-/*---------------------------------------------------------------------------------------------------------------------------------------------*/
-	
-	// Span lookup, rebuild incl. copies, GPU: new knots into the existing device buffer, the kernel into
-	// the existing device table, download into existing host memory.
-	template <std::floating_point T>
-	double timeGpuSpanLookupRebuildWithCopies(std::span<T const> knots, gpu::DeviceBuffer<T>& deviceKnots, gpu::DeviceSpanLookup<T>& lookup, std::vector<std::uint32_t>& host)
-	{
-		Clock::time_point const start = Clock::now();
-		deviceKnots.upload(knots);
-		gpu::fillSpanLookupOnDevice<T>(deviceKnots, lookup);
-		lookup.firstSpans.download(std::span<std::uint32_t>(host));
-		return secondsSince(start);
-	}
-	
-/*---------------------------------------------------------------------------------------------------------------------------------------------*/
-	
 	// A lookup table built on the GPU and downloaded into a new host vector, as a one-off build would: allocate
 	// and upload the knots, build, download. The device buffers are temporaries, freed (cudaFree) on return.
 	template <std::floating_point T>
@@ -566,61 +378,33 @@ namespace
 	
 /*---------------------------------------------------------------------------------------------------------------------------------------------*/
 	
-	// Span lookup, build once incl. copies, GPU: the result is not freed in the timed region (see
-	// timeGpuBasisBuildOnceWithCopies).
-	template <std::floating_point T>
-	double timeGpuSpanLookupBuildOnceWithCopies(geom::NurbsCurve<T> const& curve, std::vector<std::uint32_t>& result)
-	{
-		result = {};
-		Clock::time_point const start = Clock::now();
-		result = buildSpanLookupViaGpu<T>(curve);
-		return secondsSince(start);
-	}
-	
-/*---------------------------------------------------------------------------------------------------------------------------------------------*/
-	
-	// buildSpanLookupOnDevice with the knots already on the GPU, until the GPU is done.
-	template <std::floating_point T>
-	double timeGpuSpanLookupBuildOnceCompute(geom::NurbsCurve<T> const& curve, gpu::DeviceBuffer<T> const& knots)
-	{
-		auto const [domainStart, domainEnd] = curve.domain();
-		Clock::time_point const start = Clock::now();
-		gpu::DeviceSpanLookup<T> const lookup = gpu::buildSpanLookupOnDevice<T>(curve.degree(), knots, domainStart, domainEnd);
-		gpu::checkCuda(cudaDeviceSynchronize());
-		return secondsSince(start);
-	}
-	
-/*---------------------------------------------------------------------------------------------------------------------------------------------*/
-	
-	// The build once rows. The first build comes first, so that it pays for loading the lookup kernel. The
-	// GPU's last result is compared with cpuLookup.
+	// The build once rows of the span lookup. The GPU's result is compared with cpuLookup.
 	template <std::floating_point T>
 	void measureSpanLookupBuildOnce(geom::NurbsCurve<T> const& curve, geom::SpanLookup<T> const& cpuLookup, SpanLookupTimes& t)
 	{
-		std::vector<std::uint32_t> result{};
-		t.firstBuild.gpuSeconds = timeGpuSpanLookupBuildOnceWithCopies<T>(curve, result);
-		double const cpuSeconds = bestOf([&] { return timeCpuBuildOnce<geom::SpanLookup<T>>(curve); });
-		gpu::DeviceBuffer<T> const deviceKnots{curve.knots()};
-		t.buildOnceCompute = {cpuSeconds, bestOf([&] { return timeGpuSpanLookupBuildOnceCompute<T>(curve, deviceKnots); })};
-		t.buildOnceWithCopies = {cpuSeconds, bestOf([&] { return timeGpuSpanLookupBuildOnceWithCopies<T>(curve, result); })};
-		t.firstBuild.cpuSeconds = cpuSeconds;
-		t.differingCells = t.differingCells + countDiffering<std::uint32_t>(cpuLookup.firstSpans(), result);
+		auto const [domainStart, domainEnd] = curve.domain();
+		auto const cpuBuild = [&curve] { return geom::SpanLookup<T>(curve); };
+		auto const gpuBuild = [&](gpu::DeviceBuffer<T> const& knots) { return gpu::buildSpanLookupOnDevice<T>(curve.degree(), knots, domainStart, domainEnd); };
+		auto const gpuBuildWithCopies = [&curve] { return buildSpanLookupViaGpu<T>(curve); };
+		measureBuildOnceRows<T>(curve.knots(), cpuBuild, gpuBuild, gpuBuildWithCopies, t.rows);
+		t.differingCells = t.differingCells + countDiffering<std::uint32_t>(cpuLookup.firstSpans(), gpuBuildWithCopies());
 	}
 	
 /*---------------------------------------------------------------------------------------------------------------------------------------------*/
 	
-	// The rebuild rows, with all host and device memory allocated here, before timing. The GPU's last result
-	// is compared with cpuLookup.
+	// The rebuild rows of the span lookup, with all host and device memory allocated here, before timing. The
+	// GPU's last result is compared with cpuLookup.
 	template <std::floating_point T>
 	void measureSpanLookupRebuild(geom::NurbsCurve<T> const& curve, geom::SpanLookup<T> const& cpuLookup, SpanLookupTimes& t)
 	{
 		auto const [domainStart, domainEnd] = curve.domain();
 		std::vector<std::uint32_t> host(cpuLookup.firstSpans().size());
-		double const cpuSeconds = bestOf([&] { return timeCpuSpanLookupRebuild<T>(curve, cpuLookup, host); });
 		gpu::DeviceBuffer<T> deviceKnots{curve.knots()};
 		gpu::DeviceSpanLookup<T> lookup = gpu::allocateSpanLookupOnDevice<T>(curve.degree(), curve.knots().size(), domainStart, domainEnd);
-		t.rebuildCompute = {cpuSeconds, bestOf([&] { return timeGpuSpanLookupRebuildCompute<T>(deviceKnots, lookup); })};
-		t.rebuildWithCopies = {cpuSeconds, bestOf([&] { return timeGpuSpanLookupRebuildWithCopies<T>(curve.knots(), deviceKnots, lookup, host); })};
+		auto const cpuFill = [&] { geom::fillSpanLookup<T>(curve.degree(), curve.knots(), cpuLookup.start(), cpuLookup.cellsPerUnit(), host); };
+		auto const gpuFill = [&] { gpu::fillSpanLookupOnDevice<T>(deviceKnots, lookup); };
+		auto const gpuFillWithCopies = [&] { deviceKnots.upload(curve.knots()); gpuFill(); lookup.firstSpans.download(std::span<std::uint32_t>(host)); };
+		measureRebuildRows(cpuFill, gpuFill, gpuFillWithCopies, t.rows);
 		t.differingCells = t.differingCells + countDiffering<std::uint32_t>(cpuLookup.firstSpans(), host);
 	}
 	
@@ -675,6 +459,19 @@ namespace
 	
 /*---------------------------------------------------------------------------------------------------------------------------------------------*/
 	
+	// A section of the basis table, the 1 / h array or the span lookup: the title and the five rows they share.
+	void printBuildRows(std::string_view title, BuildTimes const& f, BuildTimes const& d)
+	{
+		printSectionHeader(title);
+		printComparison("Rebuild, computation only", f.rebuildCompute, d.rebuildCompute);
+		printComparison("Rebuild, incl. copies CPU <-> GPU", f.rebuildWithCopies, d.rebuildWithCopies);
+		printComparison("Build once, computation only", f.buildOnceCompute, d.buildOnceCompute);
+		printComparison("Build once, incl. copies CPU <-> GPU", f.buildOnceWithCopies, d.buildOnceWithCopies);
+		printComparison("First build in this program", f.firstBuild, d.firstBuild);
+	}
+	
+/*---------------------------------------------------------------------------------------------------------------------------------------------*/
+	
 	void printCpuVsGpuHeader(int degree, std::size_t numKnots)
 	{
 		cudaDeviceProp properties{};
@@ -692,12 +489,7 @@ namespace
 	
 	void printBasisSection(BasisTableTimes const& f, BasisTableTimes const& d)
 	{
-		printSectionHeader("BASIS TABLE  (knots -> basis table)");
-		printComparison("Rebuild, computation only", f.rebuildCompute, d.rebuildCompute);
-		printComparison("Rebuild, incl. copies CPU <-> GPU", f.rebuildWithCopies, d.rebuildWithCopies);
-		printComparison("Build once, computation only", f.buildOnceCompute, d.buildOnceCompute);
-		printComparison("Build once, incl. copies CPU <-> GPU", f.buildOnceWithCopies, d.buildOnceWithCopies);
-		printComparison("First build in this program", f.firstBuild, d.firstBuild);
+		printBuildRows("BASIS TABLE  (knots -> basis table)", f.rows, d.rows);
 		printDifferences(f.difference, d.difference);
 	}
 	
@@ -705,12 +497,7 @@ namespace
 	
 	void printInverseSpanLengthsSection(InverseSpanLengthTimes const& f, InverseSpanLengthTimes const& d)
 	{
-		printSectionHeader("1 / H ARRAY  (knots -> 1 / h; one array per knot vector, shared by all its tables)");
-		printComparison("Rebuild, computation only", f.rebuildCompute, d.rebuildCompute);
-		printComparison("Rebuild, incl. copies CPU <-> GPU", f.rebuildWithCopies, d.rebuildWithCopies);
-		printComparison("Build once, computation only", f.buildOnceCompute, d.buildOnceCompute);
-		printComparison("Build once, incl. copies CPU <-> GPU", f.buildOnceWithCopies, d.buildOnceWithCopies);
-		printComparison("First build in this program", f.firstBuild, d.firstBuild);
+		printBuildRows("1 / H ARRAY  (knots -> 1 / h; one array per knot vector, shared by all its tables)", f.rows, d.rows);
 		std::println("  {:<38}{:>19}  {:<15}{:>19}", "Values that differ from the CPU", f.differingValues, "", d.differingValues);
 	}
 	
@@ -718,12 +505,7 @@ namespace
 	
 	void printSpanLookupSection(SpanLookupTimes const& f, SpanLookupTimes const& d)
 	{
-		printSectionHeader("SPAN LOOKUP  (knots -> lookup table, 2 cells per span)");
-		printComparison("Rebuild, computation only", f.rebuildCompute, d.rebuildCompute);
-		printComparison("Rebuild, incl. copies CPU <-> GPU", f.rebuildWithCopies, d.rebuildWithCopies);
-		printComparison("Build once, computation only", f.buildOnceCompute, d.buildOnceCompute);
-		printComparison("Build once, incl. copies CPU <-> GPU", f.buildOnceWithCopies, d.buildOnceWithCopies);
-		printComparison("First build in this program", f.firstBuild, d.firstBuild);
+		printBuildRows("SPAN LOOKUP  (knots -> lookup table, 2 cells per span)", f.rows, d.rows);
 		std::println("  {:<38}{:>19}  {:<15}{:>19}", "Cells that differ from the CPU", f.differingCells, "", d.differingCells);
 	}
 	
