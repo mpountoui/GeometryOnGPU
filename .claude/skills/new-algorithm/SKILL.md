@@ -7,6 +7,9 @@ description: Add a NURBS or geometry algorithm to src/geom/, usually one from Th
 
 ## 1. Read the book
 
+- Prefer the `book-reader` agent: it reads the page images in its own context and returns the pseudocode,
+  equations, preconditions and worked example with page numbers. Read pages yourself only to check a
+  place it marks as unclear. What it needs to know:
 - `references/README.md` has the chapter index and the page mapping: PDF page = floor(book page / 2) + 4.
 - The PDF (`references/TheNURBSBook.pdf`) is a scan with no text layer, and it is local only (gitignored).
   Read it as images with the Read tool's `pages` parameter, at most ~6 PDF pages per request; each PDF
@@ -49,5 +52,6 @@ One file per algorithm, written before or while implementing. Follow the existin
 
 - Optional: a picture with `viz::SvgDocument`, as a demo of `geometry_on_gpu --svg`.
 - `cmake --build build && ctest --test-dir build --output-on-failure`: everything passes.
+- `python3 tools/check_style.py` reports nothing; the `style-reviewer` agent has reviewed the changes.
 - CLAUDE.md, Architecture: one line for the new header and function, and what it is for.
 - Commit only when the user asks.

@@ -68,6 +68,8 @@ The `src/gpu/` pattern in CLAUDE.md (Architecture), checked item by item:
 ## 5. Finish
 
 - [ ] `cmake --build build && ctest --test-dir build --output-on-failure`: everything passes.
+- [ ] `python3 tools/check_style.py` reports nothing; the `cuda-reviewer` and `style-reviewer` agents
+      have reviewed the changes and their findings are fixed or answered.
 - [ ] `gpu-plan.md`: the status ("done <date>"), the decisions, and `Findings (<date>, <GPU>)` with numbers.
 - [ ] CLAUDE.md: the new files in the `src/gpu/` part of Architecture; a gotcha if the step found one.
 - [ ] `docs/algorithms/<name>.md`: a GPU section (thread mapping, what was measured).

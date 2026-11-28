@@ -194,3 +194,7 @@ Record each with its reason, for example: "Kernel X assumes sorted input because
 - `.claude/skills/`: repeatable workflows, added once a task has been done by hand twice: `gpu-step` (a step of
   the GPU plan or any new kernel), `run-benchmarks` (run, compare old vs new, record), `new-algorithm` (from the
   book to `src/geom/`). Update a skill when its workflow changes, in the same commit.
+- `.claude/agents/`: subagents that work in their own context and report back: `book-reader` (reads the book
+  scan, returns pseudocode and examples), `cuda-reviewer` and `style-reviewer` (review changes, edit nothing).
+- `tools/check_style.py [--fix] [files]`: checks code style rule 4 (blank-line tabs, tab indentation) exactly;
+  run it before committing (the editor and tools tend to strip the tabs of blank lines).
