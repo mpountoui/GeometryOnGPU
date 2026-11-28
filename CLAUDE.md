@@ -191,4 +191,6 @@ Record each with its reason, for example: "Kernel X assumes sorted input because
   One file per algorithm in `docs/algorithms/`, written before or while implementing it.
   `docs/gpu-plan.md`: the step-by-step plan (and way of working) for moving the precomputation to
   the GPU; read it first when continuing that work, and update its status as steps finish.
-- `.claude/skills/`: repeatable workflows, added once a task has been done by hand twice.
+- `.claude/skills/`: repeatable workflows, added once a task has been done by hand twice: `gpu-step` (a step of
+  the GPU plan or any new kernel), `run-benchmarks` (run, compare old vs new, record), `new-algorithm` (from the
+  book to `src/geom/`). Update a skill when its workflow changes, in the same commit.

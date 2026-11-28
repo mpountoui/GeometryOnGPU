@@ -7,7 +7,8 @@ This is also a CUDA learning project. Way of working: one CUDA idea per step; Cl
 step (design, code sketch, decisions) and it is discussed **before** anything is applied; then the
 code is written in small parts, with every line explained.
 
-Update the status column when a step is done, and record agreed decisions below.
+Update the status column when a step is done, and record agreed decisions below. The checklist every step
+follows (code pattern, tests, timing, what to update) is the `gpu-step` skill in `.claude/skills/gpu-step/`.
 
 ## Steps
 
