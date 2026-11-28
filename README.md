@@ -39,15 +39,17 @@ Requires CMake >= 3.24 and a C++23 compiler with `<print>` (GCC >= 14, or a rece
 CUDA (tested with nvcc 12.8) and OpenMP are optional. Without nvcc the project builds CPU-only.
 
 ```sh
-cmake -S . -B build                 # add -DGEOM_ENABLE_CUDA=OFF to force a CPU-only build
+tools/configure.sh                  # extra cmake arguments allowed, e.g. -DGEOM_ENABLE_CUDA=OFF for CPU-only
 cmake --build build                 # Release by default
 ctest --test-dir build --output-on-failure
 ```
 
-- On Ubuntu 24.04 (default GCC 13), install `g++-14` and configure a fresh build directory with
-  `-DCMAKE_CXX_COMPILER=g++-14`.
-- `CMAKE_CUDA_ARCHITECTURES` defaults to `native`. If your nvcc does not know your GPU (e.g. sm_103 with CUDA 12.8),
-  pass a compatible older architecture, such as `-DCMAKE_CUDA_ARCHITECTURES=100`.
+`tools/configure.sh` runs `cmake -S . -B build` with what this machine needs:
+
+- a compiler with `<print>`: on Ubuntu 24.04 (default GCC 13) it uses `g++-14`, and says how to install it if
+  missing. A build directory configured with another compiler is deleted first, since CMake caches the compiler.
+- `CMAKE_CUDA_ARCHITECTURES` defaults to `native`. If nvcc does not know the GPU (sm_103 with CUDA 12.8), it passes
+  `-DCMAKE_CUDA_ARCHITECTURES=100`, whose code runs there.
 
 ## Run
 
@@ -74,6 +76,8 @@ CUDA is available. `bench_precompute` needs both CUDA and OpenMP.
 | [docs/algorithms/](docs/algorithms/) | One note per algorithm, with its book reference and design choices. |
 | [docs/benchmarks.md](docs/benchmarks.md) | Measured results, how they were obtained, and observations. |
 | [docs/gpu-plan.md](docs/gpu-plan.md) | The step-by-step plan for moving the work to the GPU, with its status and decisions. |
+| [tools/](tools/) | `configure.sh` (a build directory with the right compiler and CUDA architecture for the machine) and `check_style.py` (checks the tab rules of the code style). |
+| [.claude/](.claude/) | Claude Code project setup: skills (workflows), agents (reviewers, book reader), and a hook that runs the style check after each edit. |
 
 Architecture notes and code conventions for contributors are in [CLAUDE.md](CLAUDE.md).
 

@@ -7,10 +7,9 @@ description: Run bench_curve_point and bench_precompute on an NVIDIA box, compar
 
 ## 1. Build
 
-- A Release build with GCC 14 (the CMake default here is Release). Check the cached compiler with
-  `grep CMAKE_CXX_COMPILER: build/CMakeCache.txt`; if it is not `g++-14`, configure a fresh build
-  directory: `cmake -S . -B build -DCMAKE_CXX_COMPILER=g++-14 -DCMAKE_BUILD_TYPE=Release`
-  (on the B300 box also `-DCMAKE_CUDA_ARCHITECTURES=100`). If `g++-14` is missing, install it.
+- A Release build (the CMake default here): `tools/configure.sh && cmake --build build`. The script picks
+  GCC >= 14, starts a fresh build directory if the cached compiler differs, and handles the B300's sm_103;
+  if it says `g++-14` is missing, install it.
 - The output must not start with "WARNING: Debug build".
 - Note the machine for the results heading: `nvidia-smi -L` and `grep -m1 "model name" /proc/cpuinfo`.
   `bench_precompute` prints the usable threads (a container's CPU quota, not `hardware_concurrency`).

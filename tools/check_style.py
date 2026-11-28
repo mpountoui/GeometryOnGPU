@@ -2,6 +2,7 @@
 """Checks the mechanical code style rules of CLAUDE.md (rule 4) in C++ and CUDA files.
 
   python3 tools/check_style.py [--fix] [files...]     (no files: everything under src/, tests/, benchmarks/)
+  python3 tools/check_style.py --hook                 (Claude Code PostToolUse hook: the edited file, from stdin)
 
 - Every blank line carries tabs equal to the brace depth it is in (empty at depth 0).
 - Indentation starts with tabs: no line starts with a space (inside block comments it may).
@@ -9,6 +10,9 @@ Braces inside strings, character literals and comments do not count. --fix rewri
 (indentation is reported only). Exit code 1 if anything is wrong (after --fix: if anything is left).
 """
 
+import contextlib
+import io
+import json
 import pathlib
 import re
 import sys
@@ -66,7 +70,28 @@ def default_files():
 	return files
 
 
+def run_hook():
+	"""Fixes the file a Claude Code Edit or Write just changed (path in the hook's JSON on stdin). Problems
+	--fix cannot repair go to stderr with exit code 2, which Claude Code shows to Claude."""
+	try:
+		path = pathlib.Path(json.load(sys.stdin)["tool_input"]["file_path"])
+	except (ValueError, KeyError, TypeError):
+		return 0
+	if path.suffix not in SUFFIXES or not path.is_file():
+		return 0
+	output = io.StringIO()
+	with contextlib.redirect_stdout(output):
+		remaining = main(["--fix", str(path)])
+	left = [line for line in output.getvalue().splitlines() if "blank line" not in line]
+	if remaining:
+		print("check_style.py: blank-line tabs fixed; still to fix by hand:\n" + "\n".join(left), file=sys.stderr)
+		return 2
+	return 0
+
+
 def main(arguments):
+	if arguments == ["--hook"]:
+		return run_hook()
 	fix = "--fix" in arguments
 	files = [pathlib.Path(a) for a in arguments if a != "--fix"] or default_files()
 	remaining = 0

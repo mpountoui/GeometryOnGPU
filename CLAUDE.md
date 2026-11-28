@@ -16,10 +16,11 @@ All boxes have nvcc 12.8. The RTX A4000 / A4500 (sm_86) and RTX 2000 / 4000 Ada 
 The B300 box (sm_103) does not,
 because nvcc 12.8 does not know sm_103: there also pass `-DCMAKE_CUDA_ARCHITECTURES=100`
 (sm_100 code runs on sm_103). Drop this once CUDA is >= 12.9.
+`tools/configure.sh [build-dir]` does all of this (compiler, fresh build dir, sm_103); use it to configure.
 The dev Mac (Apple Silicon) has no `nvcc`, so CUDA code can only be built and run on an NVIDIA machine.
 
 ```
-cmake -S . -B build                  # configure (-DGEOM_ENABLE_CUDA=OFF to force CPU-only)
+tools/configure.sh                   # configure build/ (extra cmake arguments allowed, e.g. -DGEOM_ENABLE_CUDA=OFF)
 cmake --build build                  # build
 ./build/geometry_on_gpu              # run
 ./build/geometry_on_gpu --svg        # write demo curve images to build/svg/ (--svg-dir DIR: to DIR)
@@ -91,6 +92,7 @@ and results stay on the device until a test or user downloads them. Longer notes
   `bench::parseNumberFlag`), the same name for the same setting in every program; an unknown argument prints the usage.
 - Precision: TODO (`float` vs `double` in kernels).
 - Data layout: TODO (AoS vs SoA, row-major vs column-major, coordinate conventions).
+- Commits go directly to `main` and are pushed there: no branches or pull requests (commit only when asked).
 - Every CUDA API call and kernel launch is error-checked (use one shared macro or helper).
 - Host and device buffers are owned by RAII wrappers, not raw `cudaMalloc`/`cudaFree` pairs.
 
@@ -193,8 +195,11 @@ Record each with its reason, for example: "Kernel X assumes sorted input because
   the GPU; read it first when continuing that work, and update its status as steps finish.
 - `.claude/skills/`: repeatable workflows, added once a task has been done by hand twice: `gpu-step` (a step of
   the GPU plan or any new kernel), `run-benchmarks` (run, compare old vs new, record), `new-algorithm` (from the
-  book to `src/geom/`). Update a skill when its workflow changes, in the same commit.
+  book to `src/geom/`), `retro` (end of a session: propose new or updated skills, agents, scripts).
+  Update a skill when its workflow changes, in the same commit.
 - `.claude/agents/`: subagents that work in their own context and report back: `book-reader` (reads the book
   scan, returns pseudocode and examples), `cuda-reviewer` and `style-reviewer` (review changes, edit nothing).
-- `tools/check_style.py [--fix] [files]`: checks code style rule 4 (blank-line tabs, tab indentation) exactly;
-  run it before committing (the editor and tools tend to strip the tabs of blank lines).
+- `tools/check_style.py [--fix] [files]`: checks code style rule 4 (blank-line tabs, tab indentation) exactly.
+  A PostToolUse hook (`.claude/settings.json`) runs it with `--hook` after every Edit and Write, because the editing
+  tools strip the tabs of blank lines; after edits made any other way (IDE, shell), run it by hand.
+- `tools/configure.sh`: configures a build directory for this machine (see "Build, run, test").
